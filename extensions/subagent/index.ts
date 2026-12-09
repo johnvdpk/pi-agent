@@ -181,6 +181,8 @@ interface SingleResult {
 	step?: number;
 	/** plan-run: set when the run switched to fallbackModel. */
 	note?: string;
+	/** plan-run: wall time of the dispatch in ms. */
+	elapsedMs?: number;
 }
 
 interface SubagentDetails {
@@ -261,6 +263,7 @@ function getResultMeta(r: SingleResult): string {
 	const tin = u.input + u.cacheRead + u.cacheWrite;
 	const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 	const parts = [r.model ?? "?", `${k(tin)}/${k(u.output)} tok`, `$${u.cost.toFixed(3)} api-eq`];
+	if (r.elapsedMs) parts.push(`${(r.elapsedMs / 1000).toFixed(0)}s`);
 	if (r.note) parts.push(r.note);
 	return `[meta: ${parts.join(" · ")}]`;
 }
@@ -415,7 +418,7 @@ function describeState(st: ProviderState): string {
  * account is at/over the usage threshold or hits a usage limit mid-run.
  * Agents without fallbackModel behave exactly as upstream.
  */
-async function runSingleAgent(
+async function runSingleAgentCore(
 	dispatchDefaults: DispatchDefaults,
 	resolvedAgent: ResolvedAgent,
 	agentName: string,
@@ -425,8 +428,8 @@ async function runSingleAgent(
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 ): Promise<SingleResult> {
-	const run = (model?: string) =>
-		runSingleAgentOnce(dispatchDefaults, resolvedAgent, agentName, task, step, signal, onUpdate, makeDetails, model);
+	const run = (model?: string, taskText: string = task) =>
+		runSingleAgentOnce(dispatchDefaults, resolvedAgent, agentName, taskText, step, signal, onUpdate, makeDetails, model);
 	const agent = resolvedAgent.agent;
 	if (!agent?.model || !agent.fallbackModel) return run();
 
@@ -457,12 +460,27 @@ async function runSingleAgent(
 		if (providerState(p.provider).ok) markLimited(p.provider, result.errorMessage ?? "usage limit");
 		if (providerState(f.provider).ok) {
 			note = "fallback (primary hit usage limit mid-run; may have left partial edits)";
-			result = await run(fallback);
+			const first = result;
+			result = await run(
+				fallback,
+				`NOTE: a previous attempt on another model stopped mid-run (usage limit) and may have left partial edits in the working tree. ` +
+					`Run \`git status --short\` and \`git diff\` first, build on what is correct, and do not redo or revert finished work.\n\n${task}`,
+			);
+			// Count every attempt: the failed first run still consumed tokens.
+			for (const k of ["input", "output", "cacheRead", "cacheWrite", "cost", "turns"] as const) result.usage[k] += first.usage[k];
 		} else {
 			result.errorMessage = `Usage limit (not a task failure): ${result.errorMessage}; ${describeState(providerState(f.provider))}.`;
 		}
 	}
 	if (note) result.note = note;
+	return result;
+}
+
+/** plan-run: wall time of the whole dispatch (incl. a fallback attempt) for the per-phase time report. */
+async function runSingleAgent(...args: Parameters<typeof runSingleAgentCore>): Promise<SingleResult> {
+	const t0 = Date.now();
+	const result = await runSingleAgentCore(...args);
+	result.elapsedMs = Date.now() - t0;
 	return result;
 }
 

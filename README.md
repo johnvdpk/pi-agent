@@ -40,7 +40,8 @@ tokens as possible, and never let a single model check its own work.**
 | You can't see how much quota is left | **Footer** `claude 5h 48% reset 13:30 · codex 5h 4% reset 15:19` + `/limits`. Notifies when a window resets. Costs 0 tokens. |
 | A model reviewing its own code misses its own mistakes | **Cross-family review**: code written by Claude is reviewed by GPT and vice versa. |
 | Agents report "done, tests pass" when they aren't | Agent reports are treated as **claims**; the main session verifies from git snapshots and exit codes. |
-| Secrets end up in commits | **commit-guard** scans every `git commit` for secrets before it runs. |
+| Secrets end up in commits | **commit-guard** scans every `git commit` for secrets before it runs (fail-closed: if it cannot scan, it blocks). Optional git `pre-commit` hook scans the staged content. |
+| You do not know where the time goes | **phase-timing** logs wall time per tool call; `timing.sh` gives a per-phase breakdown after a plan-run. |
 | Long command output floods the context | **output-trim** keeps head + tail of bash output, the full log goes to a temp file. |
 | Long sessions get slow and expensive | Earlier **compaction** (~200k tokens) and a **handoff** skill to continue in a fresh session. |
 
@@ -62,7 +63,7 @@ tokens as possible, and never let a single model check its own work.**
 Workers run on the **Codex** account (they use the most tokens with the least
 reasoning); planning, hard work and review stay on **Anthropic**. Subagents
 can't commit, install packages, run migrations or start other subagents
-(enforced in code, not just asked politely).
+(enforced by a guard, not just asked politely; the guard is a regex-based safety net, not a sandbox).
 
 ## Components
 
@@ -96,11 +97,12 @@ when the context gets large.
 
 | Extension | Runs in | What it does |
 |---|---|---|
-| `subagent/` | main | The `subagent` tool (based on pi's example) plus: `fallbackModel`, pre-run and mid-run account fallback, `[meta]` cost line per result, `[parent context]` hint when the main session passes 150k tokens / 50%. Changes are marked `plan-run:`. |
+| `subagent/` | main | The `subagent` tool (based on pi's example) plus: `fallbackModel`, pre-run and mid-run account fallback, `[meta]` line per result (model, tokens, $ api-eq, duration), fallback that counts the tokens of every attempt and warns the fallback worker about partial edits, `[parent context]` hint when the main session passes 150k tokens / 50%. Changes are marked `plan-run:`. |
 | `usage-limits/` | all | Records usage per account from response headers (Anthropic) and stream events (Codex) into `usage-limits.{json,md}`; footer line, `/limits`, reset notifications; active lookup at startup (`fetch.ts`). Warns at ≥90%. |
-| `plan-run-guard.ts` | subagents | Blocks git state changes, package installs, migrations and nested subagents. |
+| `plan-run-guard.ts` | subagents | Blocks git state changes, package installs, migrations and nested subagents. Behaviour guard / safety net (regex), **not** a security sandbox. |
+| `phase-timing.ts` | main | Logs wall time per tool call (category: subagent, test, typecheck, build, lint, git, plan-run, edit, read, bash) to `%TEMP%/pi-phase-timing.tsv` (pruned after 7 days). 0 model tokens. |
 | `plan-run-thinking.ts` | main | Tool `set_thinking` so plan-run can switch the main session between `high` and `medium`. |
-| `commit-guard.ts` | main | Before any `git commit`: scans everything that could be committed for secrets (via `diffcheck`). With a UI it asks, without one it blocks. |
+| `commit-guard.ts` | main | Before any `git commit`: scans everything that could be committed for secrets (via `diffcheck`). With a UI it asks, without one it blocks. **Fail-closed:** if the tree cannot be built or the scanner fails, the commit is blocked. |
 | `output-trim.ts` | all | Bash output: strip ANSI, collapse repeats, keep head/tail (main 60/120 lines, subagents 40/60); full output in `%TEMP%/pi-output-trim/` (pruned after 24h). |
 
 ### `skills/`
@@ -113,7 +115,10 @@ when the context gets large.
 
 `skills/plan-run/scripts/` holds the mechanics: `snapshot.sh|ps1` (git
 snapshots as refs, no stash/WIP commits) and `diffcheck.sh|ps1` (diff size
-`ok|LARGE` at >500 lines or >10 files, plus secret scan with masked output).
+`ok|LARGE` at >500 lines or >10 files, plus secret scan with masked output), `timing.sh <plan>` (time per phase since the plan's w0 snapshot) and `pre-commit.sh` (git hook, see below).
+
+**Git pre-commit hook (optional, per repo)**: scans the *staged* content, also for commits made outside pi, and blocks on a finding or a scanner failure:
+`cp ~/.pi/agent/skills/plan-run/scripts/pre-commit.sh <repo>/.git/hooks/pre-commit && chmod +x <repo>/.git/hooks/pre-commit` (bypass deliberately: `git commit --no-verify`).
 
 ### `ports/` — the same plan-run for Claude Code and Cursor
 `ports/claude` and `ports/cursor` hold their own `SKILL.md` and `WAAROM.md`
@@ -211,7 +216,7 @@ Restart pi (or `/reload`) after changes.
 | Footer shows nothing | No data yet and lookup failed: send one prompt to each account, or `/limits`. |
 | `/limits` says "verversen mislukt" | Not logged in (`/login`) or the undocumented usage endpoint changed; recorded data is still used. |
 | `pi -p "/limits"` in Git Bash answers about a path | Git Bash rewrites `/limits` to `C:/Program Files/Git/limits`; use `"//limits"`. Interactive pi is not affected. |
-| A commit is blocked | commit-guard found something that looks like a secret; output is masked. Remove it, or confirm in the UI if it's a false positive. |
+| A commit is blocked | commit-guard or the pre-commit hook found something that looks like a secret, or the scanner itself failed (fail-closed); output is masked. Remove it, or confirm in the UI if it's a false positive. |
 | Subagent says "Usage limit (not a task failure)" | Both accounts are at their limit; wait for the reset time it gives. |
 | Scripts fail on Windows | Run pi from Git Bash, or make sure `bash` is on PATH; `.ps1` variants exist for PowerShell 5.1. |
 
@@ -223,6 +228,9 @@ Restart pi (or `/reload`) after changes.
 - The usage lookup only sends your token to `api.anthropic.com` and
   `chatgpt.com`, with redirects refused.
 - No third-party pi packages are used.
+- The guards (`plan-run-guard`, `commit-guard`) are safety nets, not isolation:
+  regex filters can be bypassed (`sh -c`, scripts) and subagents run with your
+  user rights. For untrusted repos use a container/VM.
 
 ## Repo layout
 
@@ -236,6 +244,7 @@ Restart pi (or `/reload`) after changes.
 │   ├── usage-limits/         usage store, footer, /limits, usage API lookup
 │   ├── commit-guard.ts
 │   ├── output-trim.ts
+│   ├── phase-timing.ts
 │   ├── plan-run-guard.ts
 │   └── plan-run-thinking.ts
 ├── skills/

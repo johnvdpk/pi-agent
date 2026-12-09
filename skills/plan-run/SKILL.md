@@ -188,7 +188,9 @@ gate unless the scope changes.
    explicitly accepted by the user.
 2. Report: changes per commit unit, check commands + exit codes, `manual:` items
    left for the user, risks, open decisions, subagent tokens and ≈$ API-eq
-   per account.
+   per account, and the time per phase: `bash "<skill dir>/scripts/timing.sh" <name>`
+   (subagent / test / typecheck / build / git / edit / parent+other; from the
+   phase-timing extension, 0 tokens). Worker durations are also in each `[meta]` line.
 3. Propose commits per **commit unit** with exact file lists. Wait for `done`.
    Commit per project rules. Never push unless asked.
 4. Status `done`; `snapshot drop <name>`.
