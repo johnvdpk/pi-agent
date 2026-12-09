@@ -13,8 +13,10 @@
  *   - edits/writes to lockfiles, .git/ and .plans/
  *   - nested subagents (the `subagent` tool)
  *
- * A prompt is not a security boundary; this file is. Keep patterns conservative:
- * a false block costs one OPEN line in the worker report, a miss can cost user work.
+ * This is a behaviour guard and safety net, NOT a security sandbox: regex filters
+ * can be bypassed (sh -c, node -e, scripts). Stronger than a prompt, weaker than
+ * isolation. Keep patterns conservative: a false block costs one OPEN line in the
+ * worker report, a miss can cost user work. The parent verifies via snapshots.
  */
 
 import { type ExtensionAPI, isToolCallEventType } from "@earendil-works/pi-coding-agent";

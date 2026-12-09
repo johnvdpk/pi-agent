@@ -64,18 +64,17 @@ export default function (pi: ExtensionAPI) {
 		if (!GIT_COMMIT.test(command)) return;
 
 		const top = git(ctx.cwd, ["rev-parse", "--show-toplevel"]);
-		if (!top.ok) return; // not a repo here (or `cd`/`-C` elsewhere): git itself will decide
+		if (!top.ok) return; // not a repo here (or `cd`/`-C` elsewhere): the git pre-commit hook is the backstop
 		const tree = worktreeTree(top.out);
 		const base = git(top.out, ["rev-parse", "--verify", "-q", "HEAD"]).ok ? "HEAD" : EMPTY_TREE;
+		// Fail closed: a guard that cannot scan must not wave the commit through.
 		if (!tree) {
-			ctx.ui?.notify?.("commit-guard: could not build a tree to scan; commit not checked", "warning");
-			return;
+			return { block: true, reason: "commit-guard: could not build a tree to scan; commit blocked (fail-closed). Tell the user." };
 		}
 		const scan = runDiffcheck(top.out, base, tree);
 		if (scan.code === 0) return;
 		if (scan.code !== 1) {
-			ctx.ui?.notify?.(`commit-guard: scanner failed (exit ${scan.code}); commit not checked`, "warning");
-			return;
+			return { block: true, reason: `commit-guard: scanner failed (exit ${scan.code}); commit blocked (fail-closed). Tell the user.` };
 		}
 
 		const findings = scan.out.split("\n").filter((l) => !l.startsWith("SIZE:")).join("\n");
