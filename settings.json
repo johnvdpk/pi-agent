@@ -1,0 +1,23 @@
+{
+  "lastChangelogVersion": "1.8.0",
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude-sonnet-5-5",
+  "defaultThinkingLevel": "medium",
+  "enabledModels": [
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-haiku-5-5",
+    "openai-codex/gpt-6.2-sol",
+    "openai-codex/gpt-6-luna"
+  ],
+  "compaction": {
+    "modelOverrides": {
+      "anthropic/claude-opus-5-5": { "reserveTokens": 800000 },
+      "anthropic/claude-sonnet-5-5": { "reserveTokens": 800000 },
+      "anthropic/claude-haiku-5-5": { "reserveTokens": 800000 },
+      "openai-codex/gpt-6.2-sol": { "reserveTokens": 300000 },
+      "openai-codex/gpt-6-luna": { "reserveTokens": 72000 },
+      "openai-codex/gpt-6.2-astra": { "reserveTokens": 72000 }
+    }
+  }
+}

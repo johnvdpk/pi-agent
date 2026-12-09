@@ -1,0 +1,12 @@
+# Whitelist: only portable config. Never auth.json (tokens), sessions, install, usage data.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/settings.json
+!/AGENTS.md
+!/agents/
+!/extensions/
+!/skills/
+!/ports/
+node_modules/

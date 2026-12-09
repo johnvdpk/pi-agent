@@ -1,0 +1,167 @@
+/**
+ * usage-limits store — per-account usage windows, shared by all pi processes.
+ *
+ * Data:  ~/.pi/agent/usage-limits.json (machine)  +  usage-limits.md (human, generated)
+ * Written by ./index.ts (every pi process, incl. subagents) from provider data:
+ *   - anthropic:    response headers anthropic-ratelimit-unified-<window>-utilization/-reset/-status
+ *   - openai-codex: stream event `codex.rate_limits` (primary/secondary used_percent, reset_at)
+ * Read by ../subagent/index.ts to pick model vs fallbackModel.
+ *
+ * Writes are read-merge-write per provider with an atomic rename; parallel
+ * processes may occasionally lose one update, which the next response repairs.
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+
+/** Switch to the fallback account at or above this percentage. */
+export const FALLBACK_PCT = 90;
+/** A limit hit without a known reset time blocks the account this long. */
+const UNKNOWN_RESET_BLOCK_MS = 30 * 60 * 1000;
+
+export interface UsageWindow {
+	name: string; // e.g. "5h", "7d", "primary(300m)"
+	usedPct: number; // 0..100
+	resetAt?: number; // epoch ms
+}
+
+export interface ProviderUsage {
+	updatedAt: number;
+	windows: UsageWindow[];
+	/** Set when the provider refused a request because of a usage limit. */
+	limited?: { at: number; until?: number; reason: string };
+}
+
+export interface UsageData {
+	providers: Record<string, ProviderUsage>;
+}
+
+const jsonPath = () => path.join(getAgentDir(), "usage-limits.json");
+const mdPath = () => path.join(getAgentDir(), "usage-limits.md");
+
+export function readUsage(): UsageData {
+	try {
+		const data = JSON.parse(fs.readFileSync(jsonPath(), "utf-8")) as UsageData;
+		if (data && typeof data.providers === "object") return data;
+	} catch {
+		/* missing or corrupt → empty */
+	}
+	return { providers: {} };
+}
+
+function writeAtomic(file: string, content: string): void {
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		fs.writeFileSync(tmp, content, "utf-8");
+		fs.renameSync(tmp, file);
+	} catch {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+export function updateProvider(provider: string, patch: (current: ProviderUsage | undefined) => ProviderUsage): void {
+	const data = readUsage();
+	data.providers[provider] = patch(data.providers[provider]);
+	writeAtomic(jsonPath(), JSON.stringify(data, null, 2));
+	writeAtomic(mdPath(), renderMarkdown(data));
+}
+
+/** Highest used percentage over windows that have not reset yet. */
+export function effectivePct(u: ProviderUsage | undefined, now = Date.now()): number {
+	if (!u) return 0;
+	let pct = 0;
+	for (const w of u.windows) {
+		if (w.resetAt !== undefined && w.resetAt <= now) continue;
+		pct = Math.max(pct, w.usedPct);
+	}
+	return pct;
+}
+
+/** Epoch ms until which the provider is blocked by a hard limit, or undefined. */
+export function blockedUntil(u: ProviderUsage | undefined, now = Date.now()): number | undefined {
+	const l = u?.limited;
+	if (!l) return undefined;
+	const until = l.until ?? l.at + UNKNOWN_RESET_BLOCK_MS;
+	return until > now ? until : undefined;
+}
+
+export interface ProviderState {
+	provider: string;
+	pct: number;
+	blockedUntil?: number;
+	/** Earliest moment usage drops below the threshold (reset of the fullest window). */
+	freeAt?: number;
+	ok: boolean;
+}
+
+export function providerState(provider: string, data = readUsage(), now = Date.now()): ProviderState {
+	const u = data.providers[provider];
+	const pct = effectivePct(u, now);
+	const blocked = blockedUntil(u, now);
+	let freeAt = blocked;
+	if (!blocked && pct >= FALLBACK_PCT && u) {
+		for (const w of u.windows) {
+			if (w.usedPct >= FALLBACK_PCT && w.resetAt && w.resetAt > now) freeAt = Math.max(freeAt ?? 0, w.resetAt);
+		}
+	}
+	return { provider, pct, blockedUntil: blocked, freeAt, ok: !blocked && pct < FALLBACK_PCT };
+}
+
+export function providerOf(model: string): string {
+	const i = model.indexOf("/");
+	return i > 0 ? model.slice(0, i) : "";
+}
+
+const USAGE_LIMIT_RE = /usage limit|usage_limit|rate.?limit|\b429\b|quota|too many requests/i;
+export function isUsageLimitError(text: string | undefined): boolean {
+	return !!text && USAGE_LIMIT_RE.test(text);
+}
+
+export function markLimited(provider: string, reason: string, until?: number): void {
+	if (!provider) return;
+	updateProvider(provider, (cur) => ({
+		updatedAt: Date.now(),
+		windows: cur?.windows ?? [],
+		limited: { at: Date.now(), until, reason: reason.slice(0, 200) },
+	}));
+}
+
+export function fmtTime(ms: number | undefined): string {
+	if (!ms) return "?";
+	const d = new Date(ms);
+	const sameDay = d.toDateString() === new Date().toDateString();
+	const hm = d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+	return sameDay ? hm : `${d.toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short" })} ${hm}`;
+}
+
+function renderMarkdown(data: UsageData): string {
+	const now = Date.now();
+	const lines = [
+		"# Usage limits",
+		"",
+		`Auto-generated by ~/.pi/agent/extensions/usage-limits — do not edit. Fallback at ≥${FALLBACK_PCT}%.`,
+		"",
+		"| Account | Status | Window | Used | Resets | Updated |",
+		"|---|---|---|---|---|---|",
+	];
+	for (const [provider, u] of Object.entries(data.providers).sort()) {
+		const st = providerState(provider, data, now);
+		const status = st.blockedUntil
+			? `LIMITED until ${fmtTime(st.blockedUntil)}`
+			: st.ok
+				? "ok"
+				: `≥${FALLBACK_PCT}% → fallback until ${fmtTime(st.freeAt)}`;
+		const windows = u.windows.length ? u.windows : [{ name: "-", usedPct: NaN }];
+		for (const w of windows) {
+			const expired = w.resetAt !== undefined && w.resetAt <= now;
+			const used = Number.isNaN(w.usedPct) ? "-" : expired ? "0% (reset)" : `${Math.round(w.usedPct)}%`;
+			lines.push(`| ${provider} | ${status} | ${w.name} | ${used} | ${fmtTime(w.resetAt)} | ${fmtTime(u.updatedAt)} |`);
+		}
+	}
+	return `${lines.join("\n")}\n`;
+}
