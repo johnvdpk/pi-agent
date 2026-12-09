@@ -1,4 +1,4 @@
-# pi-agent
+# pi.dev-setup
 
 My personal configuration for [pi](https://pi.dev), a terminal coding agent.
 This repo **is** the `~/.pi/agent` directory, minus secrets and per-device
@@ -163,7 +163,7 @@ line, guards) are not in those ports.
    ```sh
    cd ~/.pi/agent
    git init -b main
-   git remote add origin https://github.com/johnvdpk/pi-agent.git
+   git remote add origin https://github.com/johnvdpk/pi.dev-setup.git
    git fetch origin
    git checkout -f -t origin/main
    ```
